@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>LoadForge — System Design Lab</title>
+<meta name="description" content="LoadForge: build a distributed system on a canvas, push traffic through it, and watch real queueing behaviour emerge in your browser." />
+<meta name="referrer" content="no-referrer" />
+<link rel="stylesheet" href="./systemdesign/src/style.css" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232dd4bf'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Ctext x='16' y='22' font-size='17' font-weight='800' text-anchor='middle' fill='%2306121f'%3E%E2%97%86%3C/text%3E%3C/svg%3E" />
+</head>
+<body>
+<section id="shareNotice" aria-label="Shared design" hidden>
+  <p id="shareNoticeText" role="status"></p>
+  <a id="shareNoticeBack" class="btn" href="./">Back to my design</a>
+</section>
+<div id="app">
+
+  <!-- ============ TOP BAR ============ -->
+  <header id="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">⬢</div>
+      <div>
+        <div class="brand-name">Load<em>Forge</em></div>
+        <div class="brand-sub">شبیه‌ساز طراحی سیستم · System Design Lab</div>
+      </div>
+    </div>
+
+    <div class="saved" id="savedIndicator" title="Your work is saved in this browser">
+      <span class="dot"></span><span id="savedText">Saved</span>
+      <a id="backToDraft" href="./" hidden>My design</a>
+    </div>
+
+    <button class="icon-btn" id="btnUndo" title="Undo (Ctrl+Z)" aria-label="Undo">↩</button>
+    <button class="icon-btn" id="btnRedo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↪</button>
+
+    <div class="tb-sep"></div>
+
+    <div class="load-block">
+      <label for="loadSlider">Offered load</label>
+      <span id="loadValue" class="num">50</span>
+      <span class="unit">req/s</span>
+      <button id="loadMultBtn" title="Load multiplier — 1x is the design's starting load">1.0×</button>
+      <input type="range" id="loadSlider" min="0" max="1000" value="459" step="1"
+             aria-label="Offered load, logarithmic, 1 to 5000 requests per second" />
+    </div>
+
+    <div class="readouts" role="status">
+      <div class="readout ok" id="roP99"><div class="ro-label">System p99</div><div class="ro-value num" id="statP99">—</div></div>
+      <div class="readout ok hide-mid" id="roGoodput"><div class="ro-label">Goodput</div><div class="ro-value num" id="statGoodput">—</div></div>
+      <div class="readout ok hide-mid" id="roFailing"><div class="ro-label">Failing</div><div class="ro-value num" id="statFailing">—</div></div>
+      <div class="readout ok hide-mid" id="roLost"><div class="ro-label">Lost</div><div class="ro-value num" id="statLost">—</div></div>
+    </div>
+
+    <div class="transport" role="group" aria-label="Simulation transport">
+      <button class="icon-btn" id="btnPlay" title="Pause (Space)" aria-label="Pause simulation">⏸</button>
+      <button class="icon-btn" id="btnStep" title="Step one tick (S)" aria-label="Step one tick">⏭</button>
+      <button class="icon-btn" id="btnReset" title="Reset simulation" aria-label="Reset simulation">↺</button>
+      <button class="icon-btn" id="btnSpeed" title="Playback speed — [ slower, ] faster">1×</button>
+    </div>
+
+    <div class="tb-sep"></div>
+
+    <button class="btn" id="btnDesignMenu" aria-haspopup="true" aria-expanded="false">Design ▾</button>
+    <button class="btn btn-gradient" id="btnCopyLink">🔗 Copy Link</button>
+    <button class="btn" id="btnInspect" aria-pressed="false" title="Show / hide the inspector">🔍 Inspect</button>
+  </header>
+
+  <!-- popovers (anchored under the top bar) -->
+  <div class="popover" id="loadMultMenu" hidden role="menu" aria-label="Load multiplier">
+    <h4>Load multiplier</h4>
+    <div id="loadMultOptions"></div>
+    <div style="display:flex;gap:6px;padding:6px 4px 2px">
+      <input type="number" id="loadMultCustom" min="0.1" max="500" step="0.25" placeholder="Custom ×"
+             style="flex:1;padding:7px 9px;border-radius:9px;background:var(--bg);border:1px solid var(--border);font-family:var(--mono)" />
+      <button class="btn btn-sm" id="loadMultApply">Apply</button>
+    </div>
+  </div>
+
+  <div class="popover" id="designMenu" hidden role="menu" aria-label="Design">
+    <button class="menu-item" data-act="save-file">💾 Save to a file <span class="kbd">.design</span></button>
+    <button class="menu-item" data-act="open-file">📂 Open a file…</button>
+    <button class="menu-item" data-act="save-png">🖼 Save as a picture <span class="kbd">PNG</span></button>
+    <button class="menu-item" data-act="save-svg">✒ Save as an SVG</button>
+    <button class="menu-item" data-act="download-all">⬇ Download everything</button>
+    <button class="menu-item" data-act="restore">↩ Restore from a file</button>
+    <button class="menu-item" data-act="new-design">✦ New blank design</button>
+  </div>
+
+  <div class="popover" id="linkPanel" hidden role="dialog" aria-label="Copy link">
+    <h4 style="padding:0 0 6px">🔗 Link to this design</h4>
+    <p>Copy Link saves a snapshot of your design. Anyone with the link can open an editable copy and start a fresh simulation.</p>
+    <input id="linkField" readonly value="" aria-label="Design link" />
+    <div class="row">
+      <button class="btn btn-gradient" id="btnCopyLinkAgain" style="flex:1;justify-content:center" disabled>Copy link</button>
+      <button class="btn" id="btnCloseLink">Close</button>
+    </div>
+    <div id="linkStatus" aria-live="polite"></div>
+  </div>
+
+  <!-- ============ MAIN ============ -->
+  <div id="main">
+    <aside id="palette" class="hidden-m" aria-label="Components">
+      <input id="paletteSearch" type="search" placeholder="Search components…" aria-label="Search components" />
+      <div id="paletteGroups"></div>
+    </aside>
+
+    <section id="canvasWrap" aria-label="Canvas">
+      <div id="canvasContainer"></div>
+      <div id="canvasPanelControls">
+        <button class="btn btn-sm" id="keyBtn" aria-expanded="false">🗝 Key</button>
+        <button class="btn btn-sm" id="btnToggleCharts" aria-controls="chartsWrap" aria-expanded="false" title="Show / hide live metrics (M)">Charts</button>
+      </div>
+      <div id="legendPanel" hidden>
+        <h4>What the dots mean</h4>
+        <ul>
+          <li><span class="dot" style="background:#e6eaf2"></span>Got through</li>
+          <li><span class="dot" style="background:#fb7185"></span>Failed</li>
+          <li><span class="dot" style="background:#fbbf24"></span>Tried again (retry)</li>
+          <li><span class="dot" style="background:#38bdf8"></span>Lost on the wire</li>
+          <li><span class="dot" style="background:#c084fc"></span>Turned away at the door</li>
+          <li><span class="dot" style="background:#64748f"></span>No answer yet</li>
+        </ul>
+        <p>Busier connections carry more dots. Zoom in for the exact rate.</p>
+      </div>
+      <div id="zoomControls" role="group" aria-label="Zoom">
+        <button id="zoomLabel" type="button" title="Adjust zoom" popovertarget="zoomPopover" aria-expanded="false">100%</button>
+        <div id="zoomPopover" popover>
+          <div class="zoom-popover-head">
+            <label for="zoomSlider">Zoom level</label>
+            <output id="zoomValue" class="num" for="zoomSlider" aria-hidden="true">100%</output>
+          </div>
+          <div class="zoom-ruler">
+            <input id="zoomSlider" type="range" step="1" value="100" aria-orientation="vertical" aria-valuetext="100%" autofocus />
+            <div id="zoomTicks" class="num" aria-hidden="true"></div>
+          </div>
+        </div>
+        <button class="icon-btn" id="zoomFit" title="Fit the diagram on screen (Shift+1)" aria-label="Fit diagram">⤢</button>
+      </div>
+      <button class="btn btn-sm" id="eventLogToggle" title="What just happened">🕘 Events</button>
+      <div id="eventLog" hidden>
+        <header>What just happened <button id="eventLogClose" aria-label="Close event log">×</button></header>
+        <ul id="eventLogList"></ul>
+      </div>
+    </section>
+
+    <aside id="inspector" class="hidden" aria-label="Inspector">
+      <div id="inspectorContainer"></div>
+    </aside>
+  </div>
+
+  <!-- ============ CHARTS ============ -->
+  <section id="chartsWrap" aria-label="Metrics" hidden>
+    <div id="chartsBar">
+      <h2>Live metrics · last 60s</h2>
+      <div class="spacer"></div>
+      <button class="btn btn-sm" id="btnPinRun" title="Keep these numbers, change something, then compare">📌 Pin this run</button>
+      <button class="btn btn-sm" id="btnHideCharts" title="Hide charts (M)">Hide charts</button>
+    </div>
+    <div id="chartsContainer"></div>
+  </section>
+
+  <!-- mobile tab bar -->
+  <nav id="tabbar" aria-label="Panels">
+    <button data-tab="palette"><span class="ico">🧩</span>Components</button>
+    <button data-tab="canvas" class="active"><span class="ico">⬢</span>Canvas</button>
+    <button data-tab="inspector"><span class="ico">🎛</span>Inspector</button>
+    <button data-tab="charts" aria-controls="chartsWrap" aria-expanded="false"><span class="ico">📈</span>Charts</button>
+  </nav>
+</div>
+
+<!-- command palette -->
+<div id="cmdPalette" hidden role="dialog" aria-label="Command palette">
+  <div class="cmd-box">
+    <input id="cmdInput" type="text" placeholder="Type a command or search components…" aria-label="Command" autocomplete="off" />
+    <div id="cmdList" role="listbox"></div>
+  </div>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+<input type="file" id="fileInput" class="hidden-input" accept=".design,application/json" />
+
+<script type="module" src="./systemdesign/src/app.js"></script>
+</body>
+</html>

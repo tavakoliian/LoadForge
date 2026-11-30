@@ -1,0 +1,44 @@
+{
+  "app.js": {
+    "mtime": 1795950842.0,
+    "seen": 1795974350.2497256,
+    "ast_hash": "681e5c3ae2ce338602399596a831738b",
+    "semantic_hash": "681e5c3ae2ce338602399596a831738b"
+  },
+  "canvas.js": {
+    "mtime": 1795957601.686787,
+    "seen": 1795974350.2497256,
+    "ast_hash": "0957a35fb4983797f05f82f01a4e8d1e",
+    "semantic_hash": "0957a35fb4983797f05f82f01a4e8d1e"
+  },
+  "charts.js": {
+    "mtime": 1795891204.0,
+    "seen": 1795974350.2497256,
+    "ast_hash": "961e6865567defd6860424b85b2952e4",
+    "semantic_hash": "961e6865567defd6860424b85b2952e4"
+  },
+  "engine.js": {
+    "mtime": 1795891204.0,
+    "seen": 1795974350.2497256,
+    "ast_hash": "88cf8dfe2d3bae6a379e4a6c4197089b",
+    "semantic_hash": "88cf8dfe2d3bae6a379e4a6c4197089b"
+  },
+  "inspector.js": {
+    "mtime": 1795891204.0,
+    "seen": 1795974350.2497256,
+    "ast_hash": "34c7adf0180ce1c38b3fe3f706650cef",
+    "semantic_hash": "34c7adf0180ce1c38b3fe3f706650cef"
+  },
+  "link.js": {
+    "mtime": 1795891204.0,
+    "seen": 1795974350.2497256,
+    "ast_hash": "c58b84cccc737f10f95ae4b2d5981198",
+    "semantic_hash": "c58b84cccc737f10f95ae4b2d5981198"
+  },
+  "nodes.js": {
+    "mtime": 1795891204.0,
+    "seen": 1795974350.2497256,
+    "ast_hash": "0af56dfb7a99702b6ec6e083359a19d1",
+    "semantic_hash": "0af56dfb7a99702b6ec6e083359a19d1"
+  }
+}

@@ -1,0 +1,15 @@
+.agents
+.scratch
+docs
+AGENTS.md
+CONTEXT.md
+skills-lock.json
+systemdesign\systemdesign\src\.agents
+systemdesign\systemdesign\src\skills-lock.json
+
+/node_modules/
+/dist/
+/.vercel/
+.env
+.env.*
+!.env.example
