@@ -1042,15 +1042,32 @@ function wireControls() {
 
   // design menu
   const designMenu = $('#designMenu');
-  $('#btnDesignMenu').addEventListener('click', (e) => {
+  const designTrigger = $('#btnDesignMenu');
+  function positionDesignMenu() {
+    const { left, bottom } = designTrigger.getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
+    const gutter = 8;
+    const top = bottom + 6;
+    designMenu.style.top = `${top}px`;
+    designMenu.style.maxHeight = `${Math.max(0, clientHeight - top - gutter)}px`;
+    const maxLeft = clientWidth - designMenu.offsetWidth - gutter;
+    designMenu.style.left = `${Math.max(gutter, Math.min(left, maxLeft))}px`;
+  }
+  designTrigger.addEventListener('click', (e) => {
     e.stopPropagation();
+    const opening = designMenu.hidden;
     closeAllPopovers();
-    designMenu.hidden = !designMenu.hidden;
-    $('#btnDesignMenu').setAttribute('aria-expanded', String(!designMenu.hidden));
+    if (!opening) return;
+    designMenu.hidden = false;
+    positionDesignMenu();
+    designTrigger.setAttribute('aria-expanded', 'true');
+  });
+  window.addEventListener('resize', () => {
+    if (!designMenu.hidden) positionDesignMenu();
   });
   designMenu.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      designMenu.hidden = true;
+      closeAllPopovers();
       const act = btn.dataset.act;
       if (act === 'save-file') saveDesignFile();
       else if (act === 'open-file') openDesignFile(false);
@@ -1159,6 +1176,7 @@ function wireControls() {
 
 function closeAllPopovers() {
   document.querySelectorAll('.popover').forEach((p) => { p.hidden = true; });
+  $('#btnDesignMenu').setAttribute('aria-expanded', 'false');
 }
 
 /* ------------------------------------------------------------------ */

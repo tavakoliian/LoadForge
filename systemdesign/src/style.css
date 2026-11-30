@@ -159,6 +159,7 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
 .popover .menu-item .kbd { margin-left: auto; color: var(--text-faint); font-size: 11px; font-family: var(--mono); }
 .popover .menu-item.checked { color: var(--accent-teal); font-weight: 700; }
 .popover h4 { font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.08em; padding: 6px 10px 4px; }
+#designMenu { position: fixed; width: max-content; max-width: calc(100vw - 16px); overflow: auto; }
 #linkPanel { min-width: 380px; right: 14px; padding: 14px; }
 #linkPanel p { font-size: 12.5px; color: var(--text-dim); margin-bottom: 10px; }
 #linkField {
