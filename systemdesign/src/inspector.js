@@ -6,9 +6,9 @@
 //              'duplicateEdge'|'cutAnswers'|'packetLoss'|
 //              'setConnectionWeight'|'setConnectionCut', ...} for actions.
 // Returns { refresh(snapshot), destroy() } so app.js can update live
-// numbers (RIGHT NOW / HOW BUSY IT IS) without rebuilding the inputs.
+// metrics without rebuilding the inputs.
 import { effectiveConnectionWeight } from './engine.js';
-import { NODE_DEFS, effectiveCapacity, maxThroughput, formatThroughput } from './nodes.js';
+import { NODE_DEFS, NODE_GROUPS, effectiveCapacity, maxThroughput, formatThroughput } from './nodes.js';
 
 const FAULTS = [
   { id: 'crash',   label: 'Crash',   desc: 'Stops it completely until you press Fix. Work it was holding is lost.' },
@@ -95,11 +95,21 @@ function el(tag, cls, text) {
   return e;
 }
 
+function icon(pathData) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', pathData);
+  svg.appendChild(path);
+  return svg;
+}
+
 export function renderInspector(container, node, engine, onChange) {
   const def = NODE_DEFS[node.kind] || NODE_DEFS.service;
   const emit = (patch) => { if (typeof onChange === 'function') onChange(patch); };
   container.innerHTML = '';
-  container.classList.add('inspector');
   const live = {}; // refs updated by refresh()
   let destroyed = false;
 
@@ -107,65 +117,87 @@ export function renderInspector(container, node, engine, onChange) {
 
   // ---- header: editable name + kind blurb ----
   const head = el('div', 'insp-head');
+  const group = NODE_GROUPS.find(g => g.id === def.group);
+  if (group) head.style.setProperty('--insp-kind-color', group.text);
+  const identity = el('div', 'insp-identity');
+  const badge = el('span', 'insp-kind-icon');
+  badge.appendChild(icon(def.icon.path));
+  const nameBlock = el('div', 'insp-name-block');
+  const nameField = el('div', 'insp-name-field');
   const nameInput = el('input', 'insp-name');
   nameInput.type = 'text'; nameInput.value = node.label || def.label;
   nameInput.setAttribute('aria-label', 'Node name');
-  nameInput.addEventListener('change', () => emit({ label: nameInput.value.trim() || def.label }));
-  head.appendChild(nameInput);
-  const kindLine = el('div', 'insp-kind', `${def.label} · ${def.group}`);
-  head.appendChild(kindLine);
-  const blurb = el('p', 'insp-blurb', def.blurb);
-  head.appendChild(blurb);
+  nameInput.addEventListener('change', () => {
+    nameInput.value = nameInput.value.trim() || def.label;
+    emit({ label: nameInput.value });
+  });
+  nameField.append(nameInput, icon('m14 6 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11z'));
+  nameBlock.append(el('p', 'insp-kind', `${def.label} · ${group?.label || def.group}`), nameField);
+  identity.append(badge, nameBlock);
+  head.append(identity, el('p', 'insp-blurb', def.blurb));
   frag.appendChild(head);
 
-  // ---- HOW BUSY IT IS ----
-  const busySec = section(frag, 'How busy it is');
-  const busyBar = el('div', 'meter'); const busyFill = el('div', 'meter-fill'); busyBar.appendChild(busyFill);
-  busySec.appendChild(busyBar);
-  live.busyPct = el('div', 'insp-big', '—'); busySec.appendChild(live.busyPct);
-  live.busyNote = el('div', 'insp-note', 'Waiting for traffic'); busySec.appendChild(live.busyNote);
-  live.busyFill = busyFill;
+  // ---- utilization ----
+  const busySec = section(frag, 'Utilization');
+  busySec.classList.add('insp-utilization');
+  live.busyPct = el('span', 'insp-busy-value num', '—');
+  const busyBar = el('div', 'insp-meter');
+  busyBar.setAttribute('aria-hidden', 'true');
+  live.busyFill = el('div', 'insp-meter-fill');
+  busyBar.appendChild(live.busyFill);
+  live.busyNote = el('p', 'insp-note', 'Waiting for traffic');
+  busySec.append(live.busyPct, busyBar, live.busyNote);
 
   // ---- field sections ----
-  const handleSec = section(frag, 'How much it can handle');
-  const wrongSec = section(frag, 'When things go wrong');
+  const handleSec = section(frag, node.kind === 'client' ? 'Traffic settings' : 'Component settings');
+  const wrongSec = section(frag, 'Failure handling');
   const seen = new Set();
   for (const key of def.fields || []) {
     if (seen.has(key)) continue; seen.add(key);
     const spec = FIELD_SPECS[key]; if (!spec) continue;
     const parent = (key === 'errorRate' || key === 'timeoutMs' || key === 'retries') ? wrongSec : handleSec;
-    // client traffic fields go first in their own group
     parent.appendChild(fieldRow(node, key, spec, emit));
   }
-  // Client-only extras that are not in def.fields ordering handled above; ensure rps etc. present.
-  // Correctness checkboxes
+  if (handleSec.childElementCount === 1) handleSec.remove();
+  if (wrongSec.childElementCount === 1) wrongSec.remove();
+
+  const outSec = section(frag, 'Capacity estimate');
+  live.outRows = metricRows(outSec, [['maxFinish', 'Max throughput'], ['slotsHeld', 'Slots held'], ['keepUp', 'Capacity vs. load']]);
+  live.outHint = el('p', 'insp-note');
+  outSec.appendChild(live.outHint);
+
+  const connSec = section(frag, 'Connections');
+  live.connList = el('div', 'conn-list');
+  connSec.appendChild(live.connList);
+  renderConnections();
+  if (node.kind === 'client') busySec.after(connSec);
+
+  const nowSec = section(frag, 'Live metrics');
+  live.nowRows = metricRows(nowSec, [
+    ['handling', 'Being handled now'], ['waitingCalls', 'Waiting on its calls'], ['waiting', 'Waiting in line'],
+    ['finishing', 'Finishing'], ['arriving', 'Arriving'], ['p50', 'Typical request (p50)'], ['p95', 'Slower requests (p95)'],
+    ['p99', 'Slowest requests (p99)'], ['failing', 'Failing'], ['completed', 'Completed'], ['failed', 'Failed'],
+  ]);
+
   const corrSec = section(frag, 'Correctness');
-  live.chargeBox = checkRow(corrSec, 'Each finished call charges money', !!(node.extra && node.extra.chargesMoney),
+  checkRow(corrSec, 'Each finished call charges money', !!(node.extra && node.extra.chargesMoney),
     v => emit({ extra: { chargesMoney: v } }), 'Only the correctness checks use this.');
-  live.idemBox = checkRow(corrSec, 'Ignore repeats with an idempotency key', !!(node.extra && node.extra.idempotency),
+  checkRow(corrSec, 'Ignore repeats with an idempotency key', !!(node.extra && node.extra.idempotency),
     v => emit({ extra: { idempotency: v } }), 'Replays of the same request are answered once.');
 
-  // ---- WHAT THAT WORKS OUT TO ----
-  const outSec = section(frag, 'What that works out to');
-  const outRows = {};
-  for (const [k, label] of [['maxFinish', 'Most it can finish'], ['slotsHeld', 'Slots held'], ['keepUp', 'Can keep up with']]) {
-    const row = el('div', 'insp-row'); row.appendChild(el('span', 'insp-k', label));
-    const v = el('span', 'insp-v num'); row.appendChild(v); outSec.appendChild(row); outRows[k] = v;
-  }
-  live.outRows = outRows;
-  const outHint = el('div', 'insp-note', 'If everything it calls answered instantly.');
-  outSec.appendChild(outHint);
-
-  // ---- BREAK IT ON PURPOSE ----
-  const faultSec = section(frag, 'Break it on purpose');
-  const faultStatus = el('div', 'insp-note', 'No fault on this component.');
-  faultSec.appendChild(faultStatus); live.faultStatus = faultStatus;
+  // ---- fault controls ----
+  const faultSec = section(frag, 'Simulate a fault');
+  const faultStatus = el('p', 'insp-fault-status', 'No fault on this component.');
+  faultStatus.setAttribute('role', 'status');
+  faultSec.appendChild(faultStatus);
   const faultList = FAULTS.filter(f => !(f.id === 'stall' && NO_STALL.has(node.kind)));
   let selectedFault = faultList[0] ? faultList[0].id : 'crash';
+  const faultTypes = el('fieldset', 'insp-fault-types');
   const radioWrap = el('div', 'fault-radios');
+  faultTypes.append(el('legend', 'insp-field-label', 'Fault type'), radioWrap);
   const paramWrap = el('div', 'fault-param');
-  const faultDesc = el('div', 'insp-note');
-  faultSec.appendChild(radioWrap); faultSec.appendChild(faultDesc); faultSec.appendChild(paramWrap);
+  const faultDesc = el('p', 'insp-note');
+  faultSec.append(faultTypes, faultDesc, paramWrap);
   let paramValue = null;
   function renderFaultParam() {
     paramWrap.innerHTML = '';
@@ -175,7 +207,7 @@ export function renderInspector(container, node, engine, onChange) {
     paramValue = f.options.includes(2000) ? 2000 : f.options[Math.floor(f.options.length / 2)];
     if (f.id === 'slow') paramValue = 5;
     if (f.id === 'glitch') paramValue = 0.5;
-    const lab = el('label', 'insp-field-label', `${f.paramLabel}: `);
+    const lab = el('label', 'insp-inline-control', f.paramLabel);
     const sel = document.createElement('select'); sel.className = 'insp-select';
     for (const o of f.options) { const op = document.createElement('option'); op.value = o; op.textContent = f.fmt(o); if (o === paramValue) op.selected = true; sel.appendChild(op); }
     sel.addEventListener('change', () => { paramValue = Number(sel.value); });
@@ -189,7 +221,7 @@ export function renderInspector(container, node, engine, onChange) {
   });
   renderFaultParam();
   const faultBtns = el('div', 'insp-actions');
-  const doFaultBtn = el('button', 'btn btn-danger', 'Apply fault');
+  const doFaultBtn = el('button', 'btn btn-sm btn-danger', 'Apply fault');
   doFaultBtn.addEventListener('click', () => {
     const f = faultList.find(x => x.id === selectedFault) || faultList[0];
     const fault = { type: f.id, nodeId: node.id, atMs: 'now' };
@@ -197,53 +229,39 @@ export function renderInspector(container, node, engine, onChange) {
     if (engine && typeof engine.addFault === 'function') engine.addFault(fault);
     emit({ __action: 'fault', fault });
     faultStatus.textContent = `${f.label} applied. Press Fix to clear it.`;
+    faultStatus.classList.add('is-applied');
     fixBtn.disabled = false;
   });
-  const fixBtn = el('button', 'btn btn-ghost', 'Fix');
+  const fixBtn = el('button', 'btn btn-sm', 'Fix');
   fixBtn.disabled = true;
   fixBtn.addEventListener('click', () => {
     if (engine && typeof engine.clearFault === 'function') engine.clearFault(node.id);
     emit({ __action: 'clearFault', nodeId: node.id });
     faultStatus.textContent = 'No fault on this component.'; fixBtn.disabled = true;
+    faultStatus.classList.remove('is-applied');
   });
   faultBtns.appendChild(doFaultBtn); faultBtns.appendChild(fixBtn);
   faultSec.appendChild(faultBtns);
   const savedRow = el('div', 'insp-note', '');
   faultSec.appendChild(savedRow); live.savedRow = savedRow;
-  const forgetBtn = el('button', 'btn btn-ghost btn-small', 'Forget saved faults');
+  const forgetBtn = el('button', 'btn btn-sm', 'Forget saved faults');
   forgetBtn.addEventListener('click', () => emit({ __action: 'clearFaults' }));
   faultSec.appendChild(forgetBtn);
 
-  // ---- CONNECTIONS ----
-  const connSec = section(frag, 'Connections');
-  live.connList = el('div', 'conn-list');
-  connSec.appendChild(live.connList);
-  refreshConnections();
-
-  // ---- RIGHT NOW ----
-  const nowSec = section(frag, 'Right now');
-  const nowRows = {};
-  for (const [k, label] of [['handling', 'Being handled now'], ['waitingCalls', 'Waiting on its calls'], ['waiting', 'Waiting in line'], ['finishing', 'Finishing'], ['arriving', 'Arriving'], ['p50', 'Typical request (p50)'], ['p95', 'Slower requests (p95)'], ['p99', 'Slowest requests (p99)'], ['failing', 'Failing'], ['completed', 'Completed'], ['failed', 'Failed']]) {
-    const row = el('div', 'insp-row'); row.appendChild(el('span', 'insp-k', label));
-    const v = el('span', 'insp-v num'); row.appendChild(v); nowSec.appendChild(row); nowRows[k] = v;
-  }
-  live.nowRows = nowRows;
-
   // ---- Duplicate / Copy / Delete ----
-  const actions = el('div', 'insp-actions');
-  const dupBtn = el('button', 'btn btn-ghost', 'Duplicate');
+  const actions = el('div', 'insp-actions insp-component-actions');
+  const dupBtn = el('button', 'btn btn-sm', 'Duplicate');
   dupBtn.addEventListener('click', () => emit({ __action: 'duplicate', nodeId: node.id }));
-  const copyBtn = el('button', 'btn btn-ghost', 'Copy');
+  const copyBtn = el('button', 'btn btn-sm', 'Copy');
   copyBtn.addEventListener('click', () => emit({ __action: 'copy', nodeId: node.id }));
-  const delBtn = el('button', 'btn btn-danger', 'Delete component');
+  const delBtn = el('button', 'btn btn-sm btn-danger', 'Delete component');
   delBtn.addEventListener('click', () => emit({ __action: 'delete', nodeId: node.id }));
   actions.append(dupBtn, copyBtn, delBtn);
   frag.appendChild(actions);
 
   container.appendChild(frag);
 
-  function refreshConnections() {
-    live.connList.innerHTML = '';
+  function renderConnections() {
     const design = (engine && (engine.design || (typeof engine.getDesign === 'function' && engine.getDesign()))) || null;
     const edges = design ? design.edges || [] : [];
     const mine = edges.filter(e => e.from === node.id || e.to === node.id);
@@ -252,15 +270,24 @@ export function renderInspector(container, node, engine, onChange) {
       return;
     }
     for (const e of mine) {
-      const other = e.from === node.id ? e.to : e.from;
-      const outgoingClient = node.kind === 'client' && e.from === node.id;
-      const target = outgoingClient ? design.nodes.find(n => n.id === other) : null;
-      const name = target?.label || NODE_DEFS[target?.kind]?.label || other;
-      const dir = e.from === node.id ? `To ${name}` : `From ${name}`;
+      const outgoing = e.from === node.id;
+      const otherId = outgoing ? e.to : e.from;
+      const other = design.nodes.find(n => n.id === otherId);
+      const name = other?.label || NODE_DEFS[other?.kind]?.label || otherId;
       const row = el('div', 'conn-row');
-      row.appendChild(el('span', 'insp-k', dir));
-      if (outgoingClient) {
-        const label = el('label', 'conn-weight', 'Weight');
+      const updateCutStyle = () => row.classList.toggle('is-cut', e.cut === true);
+      updateCutStyle();
+      const head = el('div', 'conn-header');
+      const direction = el('span', 'conn-direction', outgoing ? 'To' : 'From');
+      const destination = el('div', 'conn-destination');
+      destination.append(direction, el('span', 'conn-name', name));
+      const more = el('button', 'btn btn-sm', 'More…');
+      more.addEventListener('click', () => emit({ __action: 'edgeDetails', edgeId: e.id }));
+      head.append(destination, more);
+      row.appendChild(head);
+      const controls = el('div', 'conn-controls');
+      if (node.kind === 'client' && outgoing) {
+        const label = el('label', 'insp-inline-control conn-weight', 'Weight');
         const input = el('input', 'insp-number num');
         input.type = 'number'; input.step = 'any'; input.inputMode = 'decimal';
         input.value = effectiveConnectionWeight(e);
@@ -270,34 +297,41 @@ export function renderInspector(container, node, engine, onChange) {
           input.value = effectiveConnectionWeight(e);
         });
         label.appendChild(input);
-        row.appendChild(label);
+        controls.appendChild(label);
 
         const cutLabel = () => e.cut === true ? 'Restore' : 'Cut';
-        const cut = el('button', 'btn btn-ghost btn-small', cutLabel());
+        const cut = el('button', 'btn btn-sm', cutLabel());
         cut.addEventListener('click', () => {
           emit({ __action: 'setConnectionCut', edgeId: e.id, cut: e.cut !== true });
           cut.textContent = cutLabel();
+          updateCutStyle();
         });
-        row.appendChild(cut);
-      } else if (!design.nodes.some(n => n.id === e.from && n.kind === 'client')) {
-        const cut = el('button', 'btn btn-ghost btn-small', 'Cut connection…');
-        cut.addEventListener('click', () => emit({ __action: 'cutEdge', edgeId: e.id }));
-        row.appendChild(cut);
+        controls.appendChild(cut);
+      } else if ((outgoing ? node.kind : other?.kind) !== 'client') {
+        const cut = el('button', 'btn btn-sm', 'Cut connection…');
+        cut.addEventListener('click', () => {
+          emit({ __action: 'cutEdge', edgeId: e.id });
+          updateCutStyle();
+        });
+        controls.appendChild(cut);
       }
-      const more = el('button', 'btn btn-ghost btn-small', 'More…');
-      more.addEventListener('click', () => emit({ __action: 'edgeDetails', edgeId: e.id }));
-      row.appendChild(more); live.connList.appendChild(row);
-      // edge fault shortcuts
-      const ef = el('div', 'conn-faults');
-      const dup5 = el('button', 'btn btn-ghost btn-small', 'Duplicate 5%');
+      if (controls.childElementCount) row.appendChild(controls);
+
+      const faults = el('details', 'conn-faults');
+      const faultControls = el('div', 'conn-fault-controls');
+      const dup5 = el('button', 'btn btn-sm', 'Duplicate 5%');
       dup5.addEventListener('click', () => emit({ __action: 'duplicateEdge', edgeId: e.id, rate: 0.05 }));
-      const cutAns = el('button', 'btn btn-ghost btn-small', 'Cut answers');
+      const cutAns = el('button', 'btn btn-sm', 'Cut answers');
       cutAns.addEventListener('click', () => emit({ __action: 'cutAnswers', edgeId: e.id }));
-      const loss = el('label', 'insp-field-label', 'Packet loss ');
+      const loss = el('label', 'insp-inline-control', 'Packet loss');
       const lossSel = document.createElement('select'); lossSel.className = 'insp-select';
       for (const p of [0, 0.01, 0.05, 0.1, 0.25, 0.5]) { const o = document.createElement('option'); o.value = p; o.textContent = `${Math.round(p * 100)}%`; if ((e.lossRate || 0) === p) o.selected = true; lossSel.appendChild(o); }
       lossSel.addEventListener('change', () => emit({ __action: 'packetLoss', edgeId: e.id, lossRate: Number(lossSel.value) }));
-      loss.appendChild(lossSel); ef.append(dup5, cutAns, loss); live.connList.appendChild(ef);
+      loss.appendChild(lossSel);
+      faultControls.append(dup5, cutAns, loss);
+      faults.append(el('summary', '', 'Network faults'), faultControls);
+      row.appendChild(faults);
+      live.connList.appendChild(row);
     }
   }
 
@@ -305,17 +339,18 @@ export function renderInspector(container, node, engine, onChange) {
     if (destroyed) return;
     const snapNode = snapshot && snapshot.nodes ? snapshot.nodes.find(n => n.id === node.id) : null;
     const busy = snapNode ? (snapNode.busyPct ?? 0) : 0;
-    live.busyPct.textContent = `${Math.round(busy)}% busy`;
+    live.busyPct.textContent = snapNode ? `${Math.round(busy)}%` : '—';
     live.busyFill.style.width = `${Math.min(100, Math.max(0, busy))}%`;
-    live.busyFill.style.background = busy > 95 ? 'var(--danger, #FB7185)' : busy > 70 ? 'var(--warn, #FBBF24)' : 'var(--ok, #34D399)';
+    busySec.style.setProperty('--insp-busy-color', busy > 95 ? 'var(--danger)' : busy > 70 ? 'var(--warn)' : 'var(--ok)');
     live.busyNote.textContent = snapNode ? `${snapNode.waiting || 0} waiting in line · p99 ${snapNode.p99 != null ? Math.round(snapNode.p99) + 'ms' : '—'}` : 'Waiting for traffic';
-    // WHAT THAT WORKS OUT TO
     const maxT = maxThroughput(node);
-    live.outRows.maxFinish.textContent = isFinite(maxT) ? `${formatThroughput(maxT)} — ${effectiveCapacity(node)} at once ÷ ${node.serviceMs}ms each` : '—';
-    live.outRows.slotsHeld.textContent = snapNode && snapNode.slotsHeld != null ? `${snapNode.slotsHeld}/${effectiveCapacity(node)}` : `0/${effectiveCapacity(node)}`;
+    const slots = effectiveCapacity(node);
+    live.outRows.maxFinish.textContent = formatThroughput(maxT);
+    live.outRows.slotsHeld.textContent = `${snapNode?.slotsHeld ?? 0}/${slots}`;
     const offered = snapshot ? (snapshot.offered || 0) : 0;
     live.outRows.keepUp.textContent = offered > 0 && isFinite(maxT) ? `${(maxT / offered).toFixed(1)}×` : '—';
-    // RIGHT NOW
+    live.outHint.textContent = Number.isFinite(maxT)
+      ? `${slots} slots ÷ ${node.serviceMs} ms per request, assuming downstream calls answer instantly.` : '';
     const r = live.nowRows;
     const set = (k, v) => { if (r[k]) r[k].textContent = v; };
     if (snapNode) {
@@ -347,9 +382,23 @@ export function renderInspector(container, node, engine, onChange) {
 
 function section(frag, title) {
   const sec = el('section', 'insp-section');
-  sec.appendChild(el('h3', 'insp-section-title', title.toUpperCase()));
+  sec.appendChild(el('h3', 'insp-section-title', title));
   frag.appendChild(sec);
   return sec;
+}
+
+function metricRows(parent, entries) {
+  const list = el('dl', 'insp-metrics');
+  const values = {};
+  for (const [key, label] of entries) {
+    const row = el('div', 'insp-row');
+    const value = el('dd', 'insp-v num');
+    row.append(el('dt', 'insp-k', label), value);
+    list.appendChild(row);
+    values[key] = value;
+  }
+  parent.appendChild(list);
+  return values;
 }
 
 function checkRow(parent, label, checked, onToggle, hint) {
@@ -358,19 +407,20 @@ function checkRow(parent, label, checked, onToggle, hint) {
   inp.addEventListener('change', () => onToggle(inp.checked));
   lab.appendChild(inp); lab.appendChild(el('span', '', label));
   parent.appendChild(lab);
-  if (hint) parent.appendChild(el('div', 'insp-note', hint));
-  return inp;
+  if (hint) parent.appendChild(el('p', 'insp-note', hint));
 }
 
 function fieldRow(node, key, spec, emit) {
   const wrap = el('div', 'insp-field');
   const head = el('div', 'insp-field-head');
-  head.appendChild(el('label', 'insp-field-label', spec.label));
-  const val = el('span', 'insp-field-value num');
-  head.appendChild(val);
+  const id = `insp-field-${key}`;
+  const label = el('label', 'insp-field-label', spec.label);
+  label.htmlFor = id;
+  head.appendChild(label);
   wrap.appendChild(head);
   const current = getField(node, key);
-  const apply = (v) => { emit(patchFor(node, key, v)); val.textContent = fmtVal(spec, v); };
+  const apply = (v) => emit(patchFor(node, key, v));
+  let input;
 
   if (spec.type === 'select') {
     const sel = document.createElement('select'); sel.className = 'insp-select';
@@ -383,24 +433,29 @@ function fieldRow(node, key, spec, emit) {
       const v = spec.options.find(o => String(o) === sel.value);
       apply(v !== undefined ? v : sel.value);
     });
-    val.textContent = (spec.labels && spec.labels[current]) || current;
     wrap.appendChild(sel);
+    input = sel;
   } else if (spec.type === 'slider') {
+    const val = el('span', 'insp-field-value num', fmtVal(spec, current ?? spec.min));
+    head.appendChild(val);
     const inp = document.createElement('input'); inp.type = 'range';
     inp.min = spec.min; inp.max = spec.max; inp.step = spec.step; inp.value = current ?? spec.min;
     inp.className = 'insp-slider';
     inp.addEventListener('input', () => { val.textContent = fmtVal(spec, Number(inp.value)); });
     inp.addEventListener('change', () => apply(Number(inp.value)));
-    val.textContent = fmtVal(spec, current ?? spec.min);
     wrap.appendChild(inp);
+    input = inp;
   } else {
-    // stepper / number with − / + buttons
+    wrap.classList.add('insp-field-stepper');
+    if (spec.unit) label.appendChild(el('span', 'insp-field-unit', ` (${spec.unit})`));
     const row = el('div', 'insp-stepper');
-    const minus = el('button', 'btn btn-ghost btn-small', '−');
+    const minus = el('button', 'btn', '−');
+    minus.setAttribute('aria-label', `Decrease ${spec.label.toLowerCase()}`);
     const inp = document.createElement('input'); inp.type = 'number';
     inp.min = spec.min; inp.max = spec.max; inp.step = spec.step; inp.value = current ?? spec.min;
-    inp.className = 'insp-number'; inp.setAttribute('aria-label', spec.label);
-    const plus = el('button', 'btn btn-ghost btn-small', '+');
+    inp.className = 'insp-number num';
+    const plus = el('button', 'btn', '+');
+    plus.setAttribute('aria-label', `Increase ${spec.label.toLowerCase()}`);
     const commit = () => {
       let v = Number(inp.value);
       if (Number.isNaN(v)) v = spec.min;
@@ -410,9 +465,15 @@ function fieldRow(node, key, spec, emit) {
     minus.addEventListener('click', () => { inp.value = Number(inp.value) - spec.step; commit(); });
     plus.addEventListener('click', () => { inp.value = Number(inp.value) + spec.step; commit(); });
     inp.addEventListener('change', commit);
-    val.textContent = fmtVal(spec, current ?? spec.min);
     row.append(minus, inp, plus); wrap.appendChild(row);
+    input = inp;
   }
-  if (spec.hint) wrap.appendChild(el('div', 'insp-note', spec.hint));
+  input.id = id;
+  if (spec.hint) {
+    const hint = el('p', 'insp-note', spec.hint);
+    hint.id = `${id}-hint`;
+    input.setAttribute('aria-describedby', hint.id);
+    wrap.appendChild(hint);
+  }
   return wrap;
 }

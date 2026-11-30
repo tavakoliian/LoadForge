@@ -304,13 +304,15 @@ function rebuildEngineLight() {
 
 function renderInspectorSafe() {
   const container = $('#inspectorContainer');
+  const empty = $('#inspectorEmpty');
   if (state.inspectorApi && typeof state.inspectorApi.destroy === 'function') {
     try { state.inspectorApi.destroy(); } catch { /* ignore */ }
     state.inspectorApi = null;
   }
   const node = state.design ? state.design.nodes.find((n) => n.id === state.selectedId) || null : null;
+  empty.hidden = Boolean(node);
   if (!node) {
-    container.innerHTML = '<div class="insp-empty"><div class="big">🎛</div>Select a component on the canvas to inspect it.<br><br>Click a component in the left panel to add one.</div>';
+    $('#inspectorBody').scrollTop = 0;
     return;
   }
   // renderInspector(container, node, engine, onChange) — onChange یک تابع است:
@@ -368,18 +370,22 @@ function renderInspectorSafe() {
       patchNode(node.id, merged);
       if (patch.label !== undefined) refreshCanvas();
     });
+    if (state.lastSnapshot) state.inspectorApi.refresh(state.lastSnapshot);
   } catch (err) {
     console.error('Inspector render failed:', err);
-    container.innerHTML = '<div class="insp-empty">Select a component to inspect it.</div>';
+    container.replaceChildren();
+    empty.hidden = false;
   }
 }
 
 function selectNode(id) {
+  const changed = (id || null) !== state.selectedId;
   state.selectedId = id || null;
   if (state.canvasApi && typeof state.canvasApi.select === 'function') {
     state.canvasApi.select(id ? [id] : [], { notify: false });
   }
   renderInspectorSafe();
+  if (changed) $('#inspectorBody').scrollTop = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -608,7 +614,7 @@ function refreshFromSnapshot({ immediate = false } = {}) {
   }
 
   // مقادیر زندهٔ اینسپکتور را با refresh() همان نمونه به‌روز کن — بدون رندر دوباره، تا فوکوس ورودی‌ها از دست نرود.
-  if (now - state.lastInspectorRefresh >= 1000 && state.selectedId && state.inspectorApi) {
+  if ((immediate || now - state.lastInspectorRefresh >= 1000) && state.selectedId && state.inspectorApi) {
     state.lastInspectorRefresh = now;
     try { state.inspectorApi.refresh(snap); } catch { /* ignore */ }
   }
@@ -906,16 +912,27 @@ function closeCmdPalette() { $('#cmdPalette').hidden = true; }
 /* ------------------------------------------------------------------ */
 function togglePanel(which) {
   if (which === 'palette') $('#palette').classList.toggle('hidden');
-  if (which === 'inspector') {
-    const panel = $('#inspector');
-    panel.classList.toggle('hidden');
-    const btn = $('#btnInspect');
-    if (btn) {
-      const shown = !panel.classList.contains('hidden');
-      btn.classList.toggle('active', shown);
-      btn.setAttribute('aria-pressed', String(shown));
-    }
+  if (which === 'inspector') setInspectorVisible($('#inspector').hidden);
+}
+function setActiveTab(tab) {
+  document.querySelectorAll('#tabbar button').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
+}
+function setInspectorVisible(shown) {
+  const panel = $('#inspector');
+  const btn = $('#btnInspect');
+  const tab = $('#tabbar [data-tab="inspector"]');
+  const restoreFocus = !shown && panel.contains(document.activeElement);
+  panel.hidden = !shown;
+  btn.classList.toggle('active', shown);
+  btn.setAttribute('aria-pressed', String(shown));
+  tab.setAttribute('aria-expanded', String(shown));
+  if (shown) {
+    $('#palette').classList.add('hidden-m');
+    setActiveTab('inspector');
+  } else if (tab.classList.contains('active')) {
+    setActiveTab('canvas');
   }
+  if (restoreFocus) btn.focus();
 }
 function setChartsVisible(shown) {
   const panel = $('#chartsWrap');
@@ -926,10 +943,7 @@ function setChartsVisible(shown) {
   btn.classList.toggle('active', shown);
   btn.setAttribute('aria-expanded', String(shown));
   tab.setAttribute('aria-expanded', String(shown));
-  if (!shown && tab.classList.contains('active')) {
-    tab.classList.remove('active');
-    $('#tabbar [data-tab="canvas"]').classList.add('active');
-  }
+  if (!shown && tab.classList.contains('active')) setActiveTab('canvas');
   if (restoreFocus) btn.focus();
 }
 function toggleCharts() {
@@ -1085,7 +1099,8 @@ function wireControls() {
   });
 
   // inspect panel toggle
-  $('#btnInspect').addEventListener('click', (e) => { e.stopPropagation(); togglePanel('inspector'); });
+  $('#btnInspect').addEventListener('click', () => togglePanel('inspector'));
+  $('#btnCloseInspector').addEventListener('click', () => setInspectorVisible(false));
 
   // link panel
   $('#btnCopyLink').addEventListener('click', (e) => { e.stopPropagation(); closeAllPopovers(); showLinkPanel(); });
@@ -1122,20 +1137,15 @@ function wireControls() {
   // mobile tab bar
   document.querySelectorAll('#tabbar button').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('#tabbar button').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
       const tab = btn.dataset.tab;
-      const palette = $('#palette');
-      const inspector = $('#inspector');
-      palette.classList.toggle('hidden-m', tab !== 'palette');
-      inspector.classList.toggle('hidden-m', tab !== 'inspector');
       if (tab === 'inspector') {
-        inspector.classList.remove('hidden');
-        const b = $('#btnInspect');
-        if (b) { b.classList.add('active'); b.setAttribute('aria-pressed', 'true'); }
+        setInspectorVisible(true);
+        return;
       }
+      setActiveTab(tab);
+      $('#palette').classList.toggle('hidden-m', tab !== 'palette');
+      setInspectorVisible(false);
       if (tab === 'charts') setChartsVisible(true);
-      if (tab === 'canvas') { palette.classList.add('hidden-m'); inspector.classList.add('hidden-m'); }
     });
   });
 
@@ -1157,7 +1167,7 @@ function wireControls() {
     if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); if (state.selectedId) duplicateNode(state.selectedId); return; }
     if (mod) return;
 
-    if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+    if (e.key === ' ' && tag !== 'BUTTON' && tag !== 'SUMMARY') { e.preventDefault(); togglePlay(); }
     else if (e.key === 's' || e.key === 'S') stepOnce();
     else if (e.key === '[') setSpeedByIndex(state.speedIdx - 1);
     else if (e.key === ']') setSpeedByIndex(state.speedIdx + 1);
